@@ -91,6 +91,50 @@ def _issue_output(
     }
 
 
+def _verify(
+    draft: dict[str, Any],
+    *,
+    case_id: str,
+    refs: list[str],
+    order: dict[str, Any],
+    items: list[dict[str, Any]],
+    payments: list[dict[str, Any]],
+    shipment: dict[str, Any],
+) -> str | None:
+    """Check the draft against this case's evidence; return the first broken invariant."""
+    assessment = draft["assessment"]
+    entities = draft["affected_entities"]
+    money = draft["financial_resolution"]
+    refund = money["recommended_refund_brl"]
+    if draft["case_id"] != case_id:
+        return "CASE_ID_MISMATCH"
+    if not draft["evidence_refs"] or not set(draft["evidence_refs"]) <= set(refs):
+        return "EVIDENCE_REF_NOT_FROM_CASE"
+    if abs(sum(line["amount_brl"] for line in money["refund_lines"]) - refund) > 0.01:
+        return "REFUND_TOTAL_MISMATCH"
+    if assessment["case_status"] == "no_action" and refund > 0:
+        return "NO_ACTION_WITH_REFUND"
+    if assessment["case_status"] == "action_required" and not draft["resolution_actions"]:
+        return "ACTION_REQUIRED_WITHOUT_ACTION"
+    if not 0 <= assessment["confidence"] <= 1:
+        return "CONFIDENCE_OUT_OF_RANGE"
+    if assessment["primary_issue"] == "insufficient_evidence" and (
+        refund > 0 or assessment["confidence"] > 0.5
+        or assessment["case_status"] != "needs_investigation"
+    ):
+        return "UNCERTAIN_BUT_DECISIVE"
+    known = {
+        "order_ids": {order.get("order_id")},
+        "item_ids": {row.get("item_id") for row in items},
+        "seller_ids": {row.get("seller_id") for row in items},
+        "payment_references": {row.get("payment_reference") for row in payments},
+        "shipment_ids": {shipment.get("shipment_id")},
+    }
+    if any(not set(entities[name]) <= ids for name, ids in known.items()):
+        return "ENTITY_NOT_IN_EVIDENCE"
+    return None
+
+
 async def solve_case(
     case: dict[str, Any], gateway: ResilientGateway, trace: TraceWriter
 ) -> dict[str, Any]:
@@ -281,7 +325,6 @@ async def solve_case(
     refund_amount = 0.0
     lines: list[dict[str, Any]] = []
     actions = ["ESCALATE_TO_MANUAL_REVIEW"]
-    used_refs = list(refs)
 
     # An explicit non-existent order is evidence of absence. Missing required sources on an
     # existing order are handled conservatively, while retaining any valid evidence obtained.
@@ -411,16 +454,20 @@ async def solve_case(
         if status in {"canceled", "cancelled", "unavailable"}:
             relevant_policies.add("refund")
     elif issue == "unsupported_claim":
-        if delivery_claim:
+        # Cite what contradicts the claim. A delivery complaint that also asks for money back is
+        # refuted by the delivery record, so payment and refund records are not evidence for it.
+        if cause == "DELIVERY_RECORD_CONTRADICTS_CLAIM":
             relevant_tools.add("get_shipment")
+            relevant_policies.add("late_delivery")
             if delivery_conflict:
                 relevant_policies.add("data_sources")
-        if payment_claim:
+        else:
             relevant_tools |= {"get_order_items", "get_payments"}
-            relevant_policies.add("payments")
-        if refund_claim:
-            relevant_tools |= {"get_payments", "get_refunds"}
-            relevant_policies.add("refund_sla")
+            if payment_claim:
+                relevant_policies.add("payments")
+            if refund_claim:
+                relevant_tools.add("get_refunds")
+                relevant_policies.add("refund_sla")
     elif issue == "insufficient_evidence":
         relevant_tools |= set(evidence).intersection(
             {"get_order_items", "get_payments", "get_shipment", "get_refunds"}
@@ -438,20 +485,13 @@ async def solve_case(
         party_id=party_id, cause=cause, actions=actions, conflicts=conflict_rows,
     )
 
-    # Verifier invariants: totals reconcile, refs came from this case's gateway responses,
-    # and uncertain decisions cannot authorize a refund.
-    line_total = round(sum(_money(line["amount_brl"])
-                           for line in result["financial_resolution"]["refund_lines"]), 2)
-    refs_valid = all(ref in refs for ref in result["evidence_refs"])
-    recommended = result["financial_resolution"]["recommended_refund_brl"]
-    refund_valid = abs(line_total - recommended) <= 0.01
-    uncertainty_valid = not (issue == "insufficient_evidence" and refund_amount > 0)
-    verification = (
-        "PASS" if refs_valid and refund_valid and uncertainty_valid else "INVARIANT_FAILED"
-    )
+    # The verifier sees only the draft and the evidence of this case; it calls no tool.
+    problem = _verify(result, case_id=case_id, refs=refs, order=order, items=items,
+                      payments=payments, shipment=shipment)
+    verification = problem or "PASS"
     if verification != "PASS":
         result = insufficient_evidence_output(
-            case_id, reason="VERIFIER_INVARIANT_FAILED", evidence_refs=refs
+            case_id, reason=verification, evidence_refs=refs
         )
     trace.emit(case_id=case_id, event_type="verification_completed", actor="verifier",
                decision_code=verification, evidence_refs=list(dict.fromkeys(refs))[:20],
