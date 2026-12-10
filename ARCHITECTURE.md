@@ -1,57 +1,113 @@
-# Architecture Record · Day 24 · Track 3
-
-Cập nhật tài liệu này cùng source; thay mọi ô `TODO` và mọi đoạn hướng dẫn bằng thiết kế của bạn. Mục tiêu là mô tả quyết định có thể kiểm chứng, không ghi prompt bí mật hoặc chain-of-thought.
+# Architecture Record · Day 24 · Track 3 · L3A
 
 ## 1. System overview
 
-Vẽ hoặc mô tả luồng từ `inputs/<case_id>.json` đến MCP calls, specialist agents, verifier, output và trace. Có thể bắt đầu từ sơ đồ trong [README](README.md#kiến-trúc-hệ-thống) rồi sửa theo thiết kế của bạn.
+`day24 run` loads each case and emits `case_received`. `solve_case()` is the coordinator: it
+dispatches bounded specialist steps, receives MCP evidence through `ResilientGateway`, applies
+public policy to the evidence, and asks the verifier to check the draft before returning it. The
+CLI validates the output, writes `outputs/<case_id>.json`, and emits `case_finalized`. Specialists
+never open the local mock world or audit files.
 
 ```text
-Input → Coordinator → Specialists → Verifier → Output
-                         │              │
-                         └── MCP ───────┴── Trace
+inputs/<case>.json
+        │
+        ▼
+Coordinator ── task_assigned ──► Order / Item / Payment / Shipment / Refund agents
+        │                                  │
+        │                                  └── MCP calls through ResilientGateway
+        │                                          │
+        │                                          ▼
+        │                                 Evidence Gateway + audit
+        │                                          │
+        ◄──────── handoff + evidence refs ─────────┘
+        │
+        ▼
+Policy agent ──► Verifier ──► outputs/<case>.json + traces/trace.jsonl
 ```
+
+Complaint text selects which assertions to investigate. It does not establish order status,
+delivery, payment, refund, responsibility, or refund amount.
 
 ## 2. Agent ownership
 
-| Actor | Input | Trách nhiệm | Output/handoff |
-| --- | --- | --- | --- |
-| Coordinator | TODO | TODO | TODO |
-| Order/item | TODO | TODO | TODO |
-| Payment | TODO | TODO | TODO |
-| Shipment | TODO | TODO | TODO |
-| Policy | TODO | TODO | TODO |
-| Verifier | TODO | TODO | TODO |
+| Actor | Input | Responsibility | Tools | Output / handoff |
+| --- | --- | --- | --- | --- |
+| Coordinator | One input case | Select the referenced order, dispatch specialists, combine results | None | Case facts and evidence-backed draft |
+| Order agent | `case_id`, `order_id` | Establish whether the order exists and read its status | `get_order` | `ORDER_FOUND` or `ORDER_NOT_FOUND` |
+| Order-item agent | `case_id`, `order_id` | Read items, seller IDs, prices, freight and shipping limits | `get_order_items` | Item evidence and values |
+| Payment agent | Order-item and payment scope | Reconcile captures, authorization IDs, item total and freight | `get_payments` | Duplicate, mismatch, split-payment or reconciled result |
+| Shipment agent | Order and item scope | Compare carrier delivery and handoff times with deadlines | `get_shipment` | On-time/late evidence and responsible carrier or seller |
+| Refund agent | Order and payment scope | Read refund status, amount and expected date | `get_refunds` | Pending, failed, completed or absent refund evidence |
+| Policy agent | Evidence-backed candidate issue | Fetch applicable business rules and resolve allowed source conflicts | `get_policy` | Policy evidence and `policy_decided` event |
+| Verifier | Draft output and consumed refs | Check provenance, refund totals, uncertainty and status/action consistency | None | `PASS` or safe `insufficient_evidence` downgrade |
 
-Nêu rõ actor nào được quyền gọi tool nào. Tránh cho mọi agent quyền truy vấn tất cả tool nếu không cần thiết.
+The coordinator does not call tools. Each specialist receives only its case and the relevant order
+identifier. The verifier has no gateway reference.
 
-## 3. Giao tiếp giữa các agent
+## 3. Agent communication
 
-Mô tả dữ liệu mà coordinator giao cho từng agent và nhận lại (message envelope), correlation theo `case_id`, điều kiện handoff, timeout và cách tránh vòng lặp. Chỉ trace sự kiện/decision code quan sát được; không trace nội dung suy luận riêng.
+The coordinator correlates all work by `case_id`; tool requests include that ID and the single
+`referenced_order_id`. Each specialist has one bounded assignment followed by a handoff to the
+coordinator. A missing or ambiguous order ID is not guessed. There are no agent-to-agent loops;
+the workflow proceeds once through order, item, payment, shipment, refund and (when needed) policy
+checks, then verifies and returns.
+
+Trace records observable assignments, tool results consumed, handoffs, applied policies,
+verification, and CLI lifecycle events. It contains decision codes and evidence refs, not prompt
+text, personal data, or private reasoning.
 
 ## 4. Evidence lifecycle
 
-Mô tả cách validate MCP response, lưu `evidence_ref`, map evidence vào claim/output và emit `tool_result_consumed`. Evidence không được tái sử dụng giữa các case.
+Every evidence result comes from `gateway.try_call()` and is validated by the supplied MCP client.
+The workflow retains the server-issued `evidence_ref` with its tool result and emits
+`tool_result_consumed` when a specialist uses it. Output refs are restricted to evidence and policy
+records relevant to the final assessment; refs are never synthesized or copied between cases.
+`found=false` is evidence that the source has no matching entity. An absent order therefore yields
+`insufficient_evidence`, low confidence, zero refund, and the real absence ref.
+
+The verifier checks that every output ref was received in this case, each refund line sums to the
+recommended amount, and `insufficient_evidence` cannot authorize a refund. The CLI and packager
+then validate the public schemas and check refs against the MCP audit.
 
 ## 5. Failure policy
 
-| Failure | Retry? | Fallback | Trace event/code |
+| Failure | Retry? | Fallback / resolution | Trace |
 | --- | --- | --- | --- |
-| MCP timeout / 5xx / 429 | Có: tối đa 3 lần, exponential backoff + jitter, `call_timeout` 60s (`resilience.py`) | Hết lần retry thì `GatewayError(transient)`, case ra `insufficient_evidence` (`fallback.py`) | `verification_completed`, `FALLBACK_TOOL_TRANSIENT` |
-| Not found | Không: cache âm theo idempotency key | `try_call` để agent hạ cấp kết luận, hoặc fallback của CLI | `FALLBACK_TOOL_NOT_FOUND` |
-| Response sai evidence contract | Không | Fallback, không dùng dữ liệu đó | `FALLBACK_TOOL_INVALID_RESPONSE` |
-| LLM lỗi / timeout / JSON hỏng | Failover qua provider kế tiếp, circuit breaker (`llm_gateway.py`) | Rule fallback bắt buộc | Không trace prompt; ghi `provider` vào attributes nếu cần |
-| Source conflict | TODO | TODO | TODO |
-| Invalid specialist result | TODO | TODO | TODO |
-
-Kiểm thử offline: `day24 simulate` và `pytest` (xem `docs/resilience.md`).
-
-Retry phải có giới hạn và idempotent. Không chuyển missing evidence thành dữ liệu phỏng đoán.
+| MCP timeout, network failure, 5xx or 429 | `ResilientGateway`: up to 3 attempts, bounded exponential backoff with jitter and 60-second call timeout | `try_call` returns a failed outcome; the workflow lowers confidence and uses `insufficient_evidence` when a required source is unavailable | Assignment and handoff remain; no failed call is cited as evidence |
+| Entity not found in an in-scope lookup | No; source returns a normal evidence response with `found=false` | Treat absence as evidence; an absent order is `insufficient_evidence` | `tool_result_consumed` cites the absence ref |
+| Cross-case/out-of-scope or invalid request | No; gateway classifies it as permanent | Do not use the response; lower the case to investigation | Handoff records the failed lookup |
+| Invalid MCP evidence response | No | Do not use it; lower the case to investigation | No response ref is cited |
+| Required policy unavailable | Retry only if transient at gateway; otherwise no | Do not make the corresponding financial recommendation; return `insufficient_evidence` | Policy handoff and verifier event |
+| Source conflict on delivery time | No retry | Fetch `data_sources`; carrier tracking is authoritative over the order record | `data_conflicts` records both sources and the selected source; policy ref is cited |
+| Invalid specialist/output invariant | No | Verifier replaces the draft with safe `insufficient_evidence`, zero refund | `verification_completed` records `INVARIANT_FAILED` |
+| LLM unavailable or invalid response | Not used in this implementation | Deterministic evidence rules require no LLM provider | No LLM prompt or answer is traced |
 
 ## 6. Verification invariants
 
-Liệt kê kiểm tra trước finalize: schema, entity scope, evidence ownership, claim linkage, money totals, responsibility/action consistency và confidence bounds.
+Before finalization, the verifier enforces:
+
+- All output fields satisfy the L3A schema and `case_id` matches the active case.
+- Every cited evidence ref was returned by the gateway during this case; no simulated or invented
+  refs are allowed.
+- Affected order, item, seller, payment and shipment identifiers come from evidence.
+- `recommended_refund_brl` equals the sum of `refund_lines[].amount_brl`, rounded to two decimals.
+- `insufficient_evidence` uses low confidence, requests investigation and recommends no refund.
+- A no-action result has no refund; an action-required result includes a resolution action.
+- Conflicting delivery dates use the policy-selected shipment source and are reported in
+  `data_conflicts`.
+
+If an invariant fails, the draft is downgraded to `insufficient_evidence`; the verifier does not
+repair it by guessing missing values.
 
 ## 7. Reproducibility
 
-Ghi model/config, dependency pinning, concurrency limit, random seed (nếu có), lệnh chạy và các giới hạn tài nguyên. Không ghi API key.
+- Variant: L3A; Python used for the recorded run: 3.12.2.
+- Dependencies are declared in `pyproject.toml`; no LLM provider or API key is required for the
+  workflow.
+- Cases run sequentially. MCP retry policy is the repository default (3 attempts, 60-second call
+  timeout); the mock server's fault injection is stochastic and has no fixed seed in CLI runs.
+- The observed development command was `day24 run --note dev`; schema/artifact validation used
+  `day24 validate`. Fault-condition results and their exact timestamps are recorded separately in
+  `results/runs.csv`.
+- The world is built from the published case supplement and Kaggle Olist CSVs; conclusions describe
+  this local simulation, not a live commerce system.
