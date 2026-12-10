@@ -99,30 +99,47 @@ không đọc file của mock server.
 
 ### 3.1 `insufficient_evidence` — L3A_MOCK_007
 
-Khách nói đã trả tiền nhưng chưa nhận phản hồi. `get_order` trả `found=false`, nên không có cơ sở
-xác nhận order hoặc thanh toán. Agent kết luận `insufficient_evidence`, confidence thấp, refund 0
-BRL và chuyển điều tra thủ công. `get_order`: `ev_MOCK_e8mXYXG4Y9eLYXxSZWmHkUjE7YwRUUpV`.
+Khách nói đã thanh toán cho đơn `17730abfa8d9d28e57620c6e99043790` nhưng chưa nhận được phản hồi
+(*"I paid for order 17730abfa8d9d28e57620c6e99043790 and never heard back. What happened?"*).
+`order-agent` gọi `get_order` và nhận `found=false` (bằng chứng vắng mặt), nên workflow dừng sớm
+mà không gọi các agent tiếp theo. Hệ thống kết luận `insufficient_evidence`,
+`case_status = needs_investigation`, `confidence = 0,2`, refund 0 BRL và đề xuất
+`ESCALATE_TO_MANUAL_REVIEW`. Ref: `get_order`: `ev_MOCK_e8mXYXG4Y9eLYXxSZWmHkUjE7YwRUUpV`.
 
 ### 3.2 Có `data_conflicts` — L3A_MOCK_021
 
-Order record và shipment tracking khác ngày giao. Theo `get_policy(topic="data_sources")`, tracking
-của carrier là nguồn có thẩm quyền. Với case này, shipment tracking là trễ; carrier nhận kiện trước
-shipping limit nên trách nhiệm thuộc `carrier_loggi`. Refund được tính từ freight: 14.10 BRL. Output
-chọn `shipment` trong `data_conflicts`. Refs: order
-`ev_MOCK_Hbhms6Wuq8xcMfFgc2AirdSZB9V9uHwq`, items
-`ev_MOCK_Pvb0kotLpMmStQw25ObHbjNoXms8nNKu`, shipment
-`ev_MOCK_fLRxt605Raa4JvgJ-cQl1aut1grGu2VH`, policy nguồn
+Khách báo đơn `be8e82214fcaada34c6b645f54e20737` giao trễ 22 ngày và đòi bồi thường (*"Order
+be8e82214fcaada34c6b645f54e20737 arrived 22 days late. I want compensation."*). Các agent và tool
+được trích dẫn trong output gồm `order-agent` (`get_order`), `order-item-agent` (`get_order_items`),
+`shipment-agent` (`get_shipment`), và `policy-agent` (`get_policy` với `topic="late_delivery"` và
+`topic="data_sources"`).
+
+Order record và shipment tracking khác ngày giao (`delivered_at`). Theo `get_policy(topic="data_sources")`,
+tracking của carrier là nguồn có thẩm quyền; shipment tracking xác nhận giao trễ, còn carrier nhận
+kiện trước `shipping_limit_date` nên trách nhiệm thuộc `logistics_provider` (`carrier_loggi`).
+Hệ thống kết luận `late_delivery_logistics`, `case_status = action_required`, `confidence = 0,93`,
+refund theo phí vận chuyển `14,10 BRL`, và ghi nhận `data_conflicts` cho trường `delivered_at` giữa
+`order` và `shipment` với `selected_source = shipment`. Refs: order
+`ev_MOCK_Hbhms6Wuq8xcMfFgc2AirdSZB9V9uHwq`, items `ev_MOCK_Pvb0kotLpMmStQw25ObHbjNoXms8nNKu`,
+shipment `ev_MOCK_fLRxt605Raa4JvgJ-cQl1aut1grGu2VH`, policy
 `late_delivery=ev_MOCK_O_DvfzCTWCLQTDHdELat2Pv9VxiWRusH`,
 `data_sources=ev_MOCK_PkUJw8obgVB3mybMo3p8X0P5K6Cr1ljK`.
 
 ### 3.3 Case không chắc — L3A_MOCK_045
 
-Khách nói chưa nhận đơn, trong khi order và shipment ghi nhận đã giao trước ngày hẹn. Hệ thống kết
-luận `unsupported_claim`, refund 0 BRL, confidence 0,92. Không chọn `insufficient_evidence` vì **có**
-evidence và evidence nói ngược lời khách. Confidence cao vì trong phạm vi bộ dữ liệu, hai nguồn
-thống nhất với nhau. Điều tôi không chắc là ngoài đời: tracking xác nhận có sự kiện giao hàng nhưng
-không chứng minh đúng người nhận, nên hệ thống thật cần thêm bằng chứng giao nhận. Evidence trích gồm order, shipment và
-policy `late_delivery`. Refs: order `ev_MOCK_2e2R_37EWlJN6EE6x-OD4fBfjqlYUh59`, shipment
+Khách nói chưa từng nhận được đơn `710f37eedfb2fb87e94a613ba119a086` và yêu cầu hoàn tiền (*"I
+never received order 710f37eedfb2fb87e94a613ba119a086. Refund me now."*). Các agent và tool được
+trích dẫn trong output gồm `order-agent` (`get_order`), `shipment-agent` (`get_shipment`), và
+`policy-agent` (`get_policy(topic="late_delivery")`). Cả order và shipment đều ghi nhận đã giao
+trước ngày hẹn, nên hệ thống kết luận `unsupported_claim`, `case_status = no_action`, refund 0 BRL,
+`confidence = 0,92`. Không chọn `insufficient_evidence` vì **có** evidence và evidence mâu thuẫn trực
+tiếp với lời khách.
+
+Trong phạm vi bộ dữ liệu, hai nguồn thống nhất nên `confidence = 0,92` là hợp lý; tuy nhiên ngoài
+thực tế sự kiện giao hàng trên tracking không chứng minh đã giao đúng tay người nhận. Hướng sửa nếu
+triển khai trên hệ thống thật là bổ sung trường/tool bằng chứng giao nhận (proof of delivery — ảnh
+chụp hoặc chữ ký) và hạ cấp sang `needs_investigation` với confidence thấp khi khách báo chưa nhận
+hàng nhưng thiếu POD. Refs: order `ev_MOCK_2e2R_37EWlJN6EE6x-OD4fBfjqlYUh59`, shipment
 `ev_MOCK_L_oU42KGP0gOyIWWvBmKbkIhw7X9pAWP`, policy
 `late_delivery=ev_MOCK_Gxv5WqKNbbIKHlKeb_1-xPu-9j4UwwWz`.
 
@@ -141,6 +158,8 @@ policy `late_delivery`. Refs: order `ev_MOCK_2e2R_37EWlJN6EE6x-OD4fBfjqlYUh59`, 
   `ARCHITECTURE.md` và báo cáo.
 - **Claude Code:** rà soát bài, sửa phần evidence và verifier trong `workflow.py`, viết dự đoán và
   chạy thí nghiệm, cập nhật `ARCHITECTURE.md` và báo cáo, tạo commit.
+- **Antigravity:** kiểm tra các hạng mục còn thiếu của bài lab, bổ sung chi tiết 3 case ở mục 3 báo
+  cáo, chạy kiểm tra `day24 verify` / `pytest` và đẩy bài lên GitHub.
 - **Tài liệu:** README, RUBRIC, RULES, SUBMISSION, `docs/GUIDE.md`, `docs/mock-server.md` của repo.
 - **Người trao đổi:** không có. Workflow không gọi LLM provider.
 
