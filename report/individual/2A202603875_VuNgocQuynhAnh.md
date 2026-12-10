@@ -2,6 +2,22 @@
 
 Fork: <https://github.com/qavu2407-lang/K5-L3B-Track3-Day24-VuNgocQuynhAnh-2A202603875-MCP-A2A-AI-Gateway>
 
+## 0. Dự đoán trước thí nghiệm
+
+Trước khi viết dự đoán này tôi đã chạy thử các lượt fault, nên đây không phải dự đoán mù. Sau đó
+`results/runs.csv`, `mock-data/audit.jsonl`, `traces/`, `outputs/` và `submission/submission.zip` được
+xóa và tạo lại từ đầu. Dự đoán dưới đây được commit trước các lượt fault của đợt chạy mới; mọi số đo
+trong báo cáo lấy từ đợt chạy mới này.
+
+Cơ chế: mỗi lần thử lỗi độc lập với xác suất F, tối đa 3 lần thử. Retry chỉ xảy ra sau lần thử 1 và
+2, nên số retry kỳ vọng là 628 × (F + F²); số lời gọi hết lượt thử kỳ vọng là 628 × F³.
+
+| Điều kiện | Dự đoán `retries` | Dự đoán `failures` (hết 3 lần thử) | Dự đoán `fallback_cases` | Vì sao |
+|---|---:|---:|---:|---|
+| `fault=0` | 0 | 0 | 0 | Không có lỗi tiêm. |
+| `fault=0.05` | 22–44 (kỳ vọng 33) | 0–1 (kỳ vọng 0,08) | 0 | Ba lỗi liên tiếp gần như không xảy ra. |
+| `fault=0.2` | 125–177 (kỳ vọng 151) | 1–10 (kỳ vọng 5) | 0 | Workflow dùng `try_call()` nên tự hạ cấp case, CLI không phải ghi fallback. |
+
 ## 1. Thí nghiệm độ bền
 
 Số liệu lấy từ `results/runs.csv`. `failures` là số lời gọi vẫn lỗi sau 3 lần thử.
