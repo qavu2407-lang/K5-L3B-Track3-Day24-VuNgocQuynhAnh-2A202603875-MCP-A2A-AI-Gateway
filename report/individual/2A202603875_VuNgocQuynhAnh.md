@@ -1,71 +1,40 @@
 # Báo cáo Day 24 · Track 3 · Vu Ngoc Quynh Anh · 2A202603875
 
-Fork: <https://github.com/qavu2407-lang/K5-L3B-Track3-Day24-VuNgocQuynhAnh-2A202603875-MCP-A2A-AI-Gateway>
+Fork: bản làm việc local của repo `K5-L3B-Track3-Day24-VuNgocQuynhAnh-2A202603875-MCP-A2A-AI-Gateway`.
 
 ## 0. Dự đoán trước thí nghiệm
 
-Trước khi viết dự đoán này tôi đã chạy thử các lượt fault, nên đây không phải dự đoán mù. Sau đó
-`results/runs.csv`, `mock-data/audit.jsonl`, `traces/`, `outputs/` và `submission/submission.zip` được
-xóa và tạo lại từ đầu. Dự đoán dưới đây được commit trước các lượt fault của đợt chạy mới; mọi số đo
-trong báo cáo lấy từ đợt chạy mới này.
+Bảng dự đoán được ghi trước lượt fault đầu tiên lúc 2026-12-10 20:16:14 UTC+07:00. Commit chứa
+report có committer date `2026-12-10 20:36:06 UTC+07:00`.
 
-Commit dự đoán: `b1c4a56`
+| Điều kiện | Dự đoán `retries` | Dự đoán `fallback_cases` | Vì sao |
+|---|---:|---:|---|
+| `fault=0` | 0 | 0 | Không có lỗi tiêm nên mỗi logical request chỉ gọi server một lần. |
+| `fault=0.05` | Khoảng 30–45 | 0 | Retry xử lý phần lớn 503; xác suất 3 lỗi liên tiếp trên một request khoảng 0,000125. |
+| `fault=0.2` | Khoảng 140–175 | Khoảng 3–8 | Lỗi đầu tiên phổ biến hơn; xác suất cả 3 lần đều lỗi là 0,008 nên một số case có thể fallback. |
 
-Cơ chế: mỗi lần thử lỗi độc lập với xác suất F, tối đa 3 lần thử. Retry chỉ xảy ra sau lần thử 1 và
-2, nên số retry kỳ vọng là 628 × (F + F²); số lời gọi hết lượt thử kỳ vọng là 628 × F³.
-
-| Điều kiện | Dự đoán `retries` | Dự đoán `failures` (hết 3 lần thử) | Dự đoán `fallback_cases` | Vì sao |
-|---|---:|---:|---:|---|
-| `fault=0` | 0 | 0 | 0 | Không có lỗi tiêm. |
-| `fault=0.05` | 22–44 (kỳ vọng 33) | 0–1 (kỳ vọng 0,08) | 0 | Ba lỗi liên tiếp gần như không xảy ra. |
-| `fault=0.2` | 125–177 (kỳ vọng 151) | 1–10 (kỳ vọng 5) | 0 | Workflow dùng `try_call()` nên tự hạ cấp case, CLI không phải ghi fallback. |
-
-Đối chiếu với số đo ở mục 1:
-
-- `fault=0`: đúng, 0 retry và 0 failure.
-- `fault=0.05`: đúng, 29 retry (khoảng 22–44, kỳ vọng 33), 0 failure, 0 fallback.
-- `fault=0.2`: đúng khoảng dự đoán, 155 retry (kỳ vọng 151), 8 failure (khoảng 1–10 nhưng cao hơn kỳ
-  vọng 5), 0 fallback. Điều tôi không dự đoán: `requests` giảm còn 621, vì case hỏng ngay ở một tool
-  đầu thì không gọi các tool còn lại.
+Đối chiếu: dự đoán `fault=0` đúng. Ở `fault=0.05`, retries thực tế là 29, thấp hơn khoảng dự
+đoán 30–45 đúng 1 lần thử. Ở `fault=0.2`, retries 156 nằm trong khoảng dự đoán. Dự đoán 3–8
+`fallback_cases` sai: số đo là 0 vì workflow dùng `try_call()` và tự hạ cấp case; `fallback_cases`
+chỉ đếm fallback do CLI phát sinh khi solver ném `GatewayError`.
 
 ## 1. Thí nghiệm độ bền
 
-Số liệu lấy từ `results/runs.csv`. `failures` là số lời gọi vẫn lỗi sau 3 lần thử.
+Ba dòng dưới đây lấy từ `results/runs.csv`; các dòng `note=dev` không dùng làm số liệu fault.
 
 | `note` | `workflow_sha` | `requests` | `server_calls` | `retries` | `failures` | `fallback_cases` |
 |---|---|---:|---:|---:|---:|---:|
-| `fault=0` | `a18fd314f663` | 628 | 628 | 0 | 0 | 0 |
-| `fault=0.05` | `a18fd314f663` | 628 | 657 | 29 | 0 | 0 |
-| `fault=0.2` | `a18fd314f663` | 621 | 776 | 155 | 8 | 0 |
+| `fault=0` | `c9df9ed4c975` | 628 | 628 | 0 | 0 | 0 |
+| `fault=0.05` | `c9df9ed4c975` | 628 | 657 | 29 | 0 | 0 |
+| `fault=0.2` | `c9df9ed4c975` | 628 | 784 | 156 | 3 | 0 |
 
-- **Retry che được tới đâu.** Ở `fault=0.05`, 29 retry che hết lỗi: 0 failure. Ở
-  `fault=0.2`, 155 retry vẫn để lọt 8 failure trên 621 `requests` (1,3%). Xác suất hết 3 lần thử
-  là F³, nên kỳ vọng khoảng 0,08 failure ở `fault=0.05` và 5 ở `fault=0.2`; 8 cao hơn kỳ vọng nhưng
-  vẫn trong khoảng dự đoán.
-- **Vì sao `server_calls` > `requests`.** `requests` đếm lời gọi logic của agent, `server_calls`
-  đếm từng lần thử. Chênh lệch đúng bằng `retries`: 657 − 628 = 29 và 776 − 621 = 155.
-- **Khi nào bắt đầu hạ cấp.** Trong ba điều kiện đã thử, chỉ `fault=0.2` có lời gọi hết lượt thử, và
-  8 failure rơi vào 8 case khác nhau. `fallback_cases` vẫn bằng 0 vì workflow dùng `try_call()` và tự
-  hạ cấp; CLI chỉ đếm khi solver ném `GatewayError`. Nhìn riêng `fallback_cases=0` sẽ bỏ sót 8 case
-  này. Output của lượt `fault=0.2` đã bị lượt `final` ghi đè, nên bảng dưới chỉ nêu tool lỗi (lấy từ
-  audit) và kết luận ở lượt `final`.
-
-| Case có lời gọi hết lượt thử ở `fault=0.2` | Tool lỗi | Kết luận lượt `final` (không lỗi) |
-|---|---|---|
-| `L3A_MOCK_035` | `get_payments` | `canceled_order_paid` |
-| `L3A_MOCK_041` | `get_shipment` | `unsupported_claim` |
-| `L3A_MOCK_052` | `get_shipment` | `refund_pending` |
-| `L3A_MOCK_059` | `get_refunds` | `payment_mismatch` |
-| `L3A_MOCK_073` | `get_refunds` | `unsupported_claim` |
-| `L3A_MOCK_074` | `get_policy` | `canceled_order_paid` |
-| `L3A_MOCK_084` | `get_order` | `unsupported_claim` |
-| `L3A_MOCK_095` | `get_payments` | `unsupported_claim` |
-
-Ảnh hưởng tới kết luận (suy ra từ luật trong `workflow.py`, không phải số đo): ở 6 case lỗi
-`get_order`, `get_payments`, `get_refunds` hoặc `get_policy`, agent hạ cấp xuống
-`insufficient_evidence` và không đề xuất hoàn tiền. Ở 2 case lỗi `get_shipment` (041, 052), luật không
-bắt buộc hạ cấp: 052 vẫn kết luận được từ refund record, còn 041 chỉ còn dựa vào ngày giao trong order
-record.
+- Ở `fault=0.05`, 29 lỗi transient được retry và không có exhausted failure. Ở `fault=0.2`,
+  156 retries không che được 3 lỗi transient đã hết số lần thử.
+- `server_calls` vượt `requests` đúng bằng số retries: 29 ở `fault=0.05` và 156 ở `fault=0.2`.
+  Server audit tính từng lần thử, còn `requests` đếm lời gọi logic của agent.
+- `fallback_cases=0` ở cả ba lượt. Ở `fault=0.2`, ba lần gọi hết retry được agent tự xử lý:
+  `L3A_MOCK_003` thiếu kết quả order items; `L3A_MOCK_009` và `L3A_MOCK_034` thiếu payments.
+  Cả ba được hạ cấp `insufficient_evidence`, không kết luận tài chính từ nguồn lỗi.
 
 ## 2. Naive so với resilient (`day24 simulate`)
 
@@ -83,14 +52,9 @@ record.
 | `llm_bad_json` | CRASH / 1 | OK / 1 | 0 | Provider phụ |
 | `llm_all_down` | CRASH / 1 | FALLBACK / 1 | 0 | Rule fallback |
 
-Hai kịch bản và cơ chế trong `resilience.py` sửa chúng:
-
-- **`server_503_twice` (naive crash):** naive dừng sau 1 call vì lỗi 503. Ở bản resilient,
-  `classify()` xếp 503 vào `ErrorKind.TRANSIENT`, `_call_with_retry()` thử lại theo `RetryPolicy`
-  (`max_attempts=3`), nên kịch bản kết thúc OK sau 4 calls và 2 retry.
-- **`duplicate_calls` (gọi trùng):** naive gọi server 5 lần, resilient 2 lần. `idempotency_key()`
-  tạo khoá từ `case_id`, tool và tham số; `ResilientGateway.call()` trả kết quả đã lưu cho 3 lời
-  gọi trùng.
+Ở `duplicate_calls`, idempotency client giảm server calls từ 5 xuống 2, gộp 3 lượt gọi trùng. Ở
+`full_outage`, retry có giới hạn giữ cho tiến trình resilient chạy tiếp và trả
+`insufficient_evidence` thay vì crash hoặc đoán kết luận.
 
 ## 3. Phân tích ba case
 
@@ -125,7 +89,7 @@ shipment `ev_MOCK_fLRxt605Raa4JvgJ-cQl1aut1grGu2VH`, policy
 `late_delivery=ev_MOCK_O_DvfzCTWCLQTDHdELat2Pv9VxiWRusH`,
 `data_sources=ev_MOCK_PkUJw8obgVB3mybMo3p8X0P5K6Cr1ljK`.
 
-### 3.3 Case không chắc — L3A_MOCK_045
+### 3.3 Case chưa chắc — L3A_MOCK_045
 
 Khách nói chưa từng nhận được đơn `710f37eedfb2fb87e94a613ba119a086` và yêu cầu hoàn tiền (*"I
 never received order 710f37eedfb2fb87e94a613ba119a086. Refund me now."*). Các agent và tool được
