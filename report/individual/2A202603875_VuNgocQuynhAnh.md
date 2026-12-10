@@ -9,6 +9,8 @@ Trước khi viết dự đoán này tôi đã chạy thử các lượt fault, 
 xóa và tạo lại từ đầu. Dự đoán dưới đây được commit trước các lượt fault của đợt chạy mới; mọi số đo
 trong báo cáo lấy từ đợt chạy mới này.
 
+Commit dự đoán: `b1c4a56`
+
 Cơ chế: mỗi lần thử lỗi độc lập với xác suất F, tối đa 3 lần thử. Retry chỉ xảy ra sau lần thử 1 và
 2, nên số retry kỳ vọng là 628 × (F + F²); số lời gọi hết lượt thử kỳ vọng là 628 × F³.
 
@@ -17,6 +19,14 @@ Cơ chế: mỗi lần thử lỗi độc lập với xác suất F, tối đa 3
 | `fault=0` | 0 | 0 | 0 | Không có lỗi tiêm. |
 | `fault=0.05` | 22–44 (kỳ vọng 33) | 0–1 (kỳ vọng 0,08) | 0 | Ba lỗi liên tiếp gần như không xảy ra. |
 | `fault=0.2` | 125–177 (kỳ vọng 151) | 1–10 (kỳ vọng 5) | 0 | Workflow dùng `try_call()` nên tự hạ cấp case, CLI không phải ghi fallback. |
+
+Đối chiếu với số đo ở mục 1:
+
+- `fault=0`: đúng, 0 retry và 0 failure.
+- `fault=0.05`: đúng, 29 retry (khoảng 22–44, kỳ vọng 33), 0 failure, 0 fallback.
+- `fault=0.2`: đúng khoảng dự đoán, 155 retry (kỳ vọng 151), 8 failure (khoảng 1–10 nhưng cao hơn kỳ
+  vọng 5), 0 fallback. Điều tôi không dự đoán: `requests` giảm còn 621, vì case hỏng ngay ở một tool
+  đầu thì không gọi các tool còn lại.
 
 ## 1. Thí nghiệm độ bền
 
