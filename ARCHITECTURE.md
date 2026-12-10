@@ -52,6 +52,17 @@ coordinator. A missing or ambiguous order ID is not guessed. There are no agent-
 the workflow proceeds once through order, item, payment, shipment, refund and (when needed) policy
 checks, then verifies and returns.
 
+Handoff conditions (every handoff goes to the coordinator):
+
+| Agent | Success code and condition | Failure code and what happens next |
+| --- | --- | --- |
+| Order | `ORDER_FOUND`: the order exists; continue to items | `ORDER_NOT_FOUND` (`found=false`) or `ORDER_LOOKUP_FAILED` (retries exhausted): stop and return `insufficient_evidence` |
+| Order-item | `ITEMS_FOUND`: the gateway answered, possibly with no items | `ITEMS_LOOKUP_FAILED`: continue, but the case ends as `insufficient_evidence` |
+| Payment | `PAYMENTS_FOUND`: the gateway answered | `PAYMENTS_LOOKUP_FAILED`: continue, but the case ends as `insufficient_evidence` |
+| Shipment | `SHIPMENT_FOUND`: the gateway answered | `SHIPMENT_LOOKUP_FAILED`: continue; the order record is the only delivery source |
+| Refund | `REFUNDS_FOUND`: the gateway answered | `REFUNDS_LOOKUP_FAILED`: any other conclusion is downgraded to `insufficient_evidence` |
+| Policy | `POLICIES_APPLIED`: at least one topic was fetched | `POLICY_LOOKUP_FAILED`: no topic was fetched; any missing topic downgrades the case |
+
 Trace records observable assignments, tool results consumed, handoffs, applied policies,
 verification, and CLI lifecycle events. It contains decision codes and evidence refs, not prompt
 text, personal data, or private reasoning.
@@ -79,25 +90,29 @@ then validate the public schemas and check refs against the MCP audit.
 | Invalid MCP evidence response | No | Do not use it; lower the case to investigation | No response ref is cited |
 | Required policy unavailable | Retry only if transient at gateway; otherwise no | Do not make the corresponding financial recommendation; return `insufficient_evidence` | Policy handoff and verifier event |
 | Source conflict on delivery time | No retry | Fetch `data_sources`; carrier tracking is authoritative over the order record | `data_conflicts` records both sources and the selected source; policy ref is cited |
-| Invalid specialist/output invariant | No | Verifier replaces the draft with safe `insufficient_evidence`, zero refund | `verification_completed` records `INVARIANT_FAILED` |
+| Invalid specialist/output invariant | No | Verifier replaces the draft with safe `insufficient_evidence`, zero refund | `verification_completed` records the broken invariant (section 6) |
 | LLM unavailable or invalid response | Not used in this implementation | Deterministic evidence rules require no LLM provider | No LLM prompt or answer is traced |
 
 ## 6. Verification invariants
 
-Before finalization, the verifier enforces:
+`_verify()` in `workflow.py` receives the draft and this case's evidence, calls no tool, and returns
+the first broken invariant:
 
-- All output fields satisfy the L3A schema and `case_id` matches the active case.
-- Every cited evidence ref was returned by the gateway during this case; no simulated or invented
-  refs are allowed.
-- Affected order, item, seller, payment and shipment identifiers come from evidence.
-- `recommended_refund_brl` equals the sum of `refund_lines[].amount_brl`, rounded to two decimals.
-- `insufficient_evidence` uses low confidence, requests investigation and recommends no refund.
-- A no-action result has no refund; an action-required result includes a resolution action.
-- Conflicting delivery dates use the policy-selected shipment source and are reported in
-  `data_conflicts`.
+| Decision code | Invariant |
+| --- | --- |
+| `CASE_ID_MISMATCH` | `case_id` is the active case |
+| `EVIDENCE_REF_NOT_FROM_CASE` | At least one ref is cited, and every ref was returned by the gateway in this case |
+| `REFUND_TOTAL_MISMATCH` | `refund_lines[].amount_brl` sums to `recommended_refund_brl` |
+| `NO_ACTION_WITH_REFUND` | `no_action` recommends no refund |
+| `ACTION_REQUIRED_WITHOUT_ACTION` | `action_required` has a resolution action |
+| `CONFIDENCE_OUT_OF_RANGE` | Confidence is within 0 to 1 |
+| `UNCERTAIN_BUT_DECISIVE` | `insufficient_evidence` has confidence at most 0.5, needs investigation and recommends no refund |
+| `ENTITY_NOT_IN_EVIDENCE` | Order, item, seller, payment and shipment IDs appear in this case's evidence |
 
-If an invariant fails, the draft is downgraded to `insufficient_evidence`; the verifier does not
-repair it by guessing missing values.
+A broken invariant downgrades the draft to `insufficient_evidence` and puts the code in
+`verification_completed`; the verifier never repairs a draft by guessing. Cases that stop early
+(no usable order) are already `insufficient_evidence` and skip `_verify()`. The CLI validates the
+full JSON Schema afterwards. Delivery-date conflicts are resolved before the verifier (section 5).
 
 ## 7. Reproducibility
 
